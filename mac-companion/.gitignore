@@ -1,0 +1,10 @@
+# Per-machine runtime state -- generated locally by installing/running
+# the daemon, not part of the source. The LaunchAgent plist is
+# regenerated fresh (with a generic label) by sd-card-installer/install.command
+# on every machine that runs it, so no template of it needs to be tracked.
+.venv/
+__pycache__/
+*.pyc
+bridge.log
+com.*.actmon-bridge.plist
+.DS_Store
