@@ -128,5 +128,4 @@ in `activity_bridge.py` (Mac side) for the exact field layout.
 
 ## License
 
-No license file is included yet — treat the code as all-rights-reserved
-until one is added.
+[MIT](LICENSE)
