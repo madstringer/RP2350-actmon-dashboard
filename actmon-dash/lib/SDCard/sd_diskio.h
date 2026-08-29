@@ -12,6 +12,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+// The only block size this card is ever set up for (CMD16 in sd_card_init())
+// or read in (sd_receive_data_block() in sd_diskio.c) -- shared with
+// msc_disk.c so both files name the same constant instead of each
+// carrying their own copy of the literal 512.
+#define SD_SECTOR_SIZE 512
+
 // Sets up the SPI0 peripheral and CS pin. Must be called once before any
 // FatFs call (f_mount, f_open, ...) touches this volume. The actual SD card
 // power-up/reset sequence runs lazily on FatFs's first disk access.

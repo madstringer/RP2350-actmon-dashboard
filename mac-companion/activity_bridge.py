@@ -15,6 +15,7 @@ the design decisions behind each (why /System/Volumes/Data, why
 of AppleScript/System Events).
 """
 import argparse
+import concurrent.futures
 import os
 import re
 import subprocess
@@ -136,9 +137,14 @@ def top_power_rows():
     -- true Energy Impact (as Activity Monitor computes it) requires
     `powermetrics`, which does, and this daemon is meant to run
     unattended.
+
+    -n 2 (not 15): top_energy_app() below only ever uses the highest
+    non-"top" row, and at most one row can be `top` itself (this is the
+    only invocation of it running), so two rows are always enough --
+    fewer rows means less formatting work for `top` and less parsing here.
     """
     out = subprocess.run(
-        ["top", "-l", "2", "-s", "1", "-o", "power", "-n", "15",
+        ["top", "-l", "2", "-s", "1", "-o", "power", "-n", "2",
          "-stats", "pid,command,power"],
         capture_output=True, text=True, timeout=10,
     ).stdout
@@ -237,11 +243,20 @@ class StatsSource:
 
         self._disk_prev, self._net_prev, self._t_prev = disk_now, net_now, now
 
-        cpu_val = psutil.cpu_percent(interval=None)
-        ram_val = psutil.virtual_memory().percent
-        disk_val = psutil.disk_usage(DISK_USAGE_PATH).percent
-        mempressure_val = mem_pressure_val()
-        app, energy = top_energy_app()
+        # top_energy_app() is the expensive part of a sample -- dominated by
+        # the `top` subprocess (~1-2s) -- so it's kicked off on its own
+        # thread first; the psutil/memory_pressure calls below (a few tens
+        # of ms combined) then run during that same window instead of
+        # waiting for it to finish first.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            energy_future = executor.submit(top_energy_app)
+
+            cpu_val = psutil.cpu_percent(interval=None)
+            ram_val = psutil.virtual_memory().percent
+            disk_val = psutil.disk_usage(DISK_USAGE_PATH).percent
+            mempressure_val = mem_pressure_val()
+
+            app, energy = energy_future.result()
         energy_val = float(energy)
 
         alert_bits = 0

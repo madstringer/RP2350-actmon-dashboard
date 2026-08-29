@@ -177,8 +177,6 @@ typedef struct {
     lv_obj_t *side_line[2]; // the two straight radial edges -- see create_wedge_side_line()
     lv_obj_t *row[2]; // row[1] unused (NULL) for single-value wedges
     lv_color_t accent; // this wedge's normal (non-alert) outline color
-    sl_button_t btn_code;
-    int16_t center_deg;
     bool is_alert; // current latched alert state, so re-applying every update is a no-op
 } dash_wedge_t;
 
@@ -531,6 +529,21 @@ static void wedge_anchor(int16_t deg, int16_t radius, int16_t *x, int16_t *y)
     *y = (int16_t)(((int32_t)lv_trigo_sin(deg) * radius) / LV_TRIGO_SIN_MAX);
 }
 
+// Wraps an angle difference into (-180, 180] -- the standard range for
+// "which direction/candidate is closer" comparisons. Shared by
+// wedge_title_angle_tenths() (picking the more-upright of two tangent
+// candidates) and wedge_index_for_point() (nearest-wedge-center search).
+static int16_t normalize_deg_diff(int16_t diff)
+{
+    while (diff > 180) {
+        diff -= 360;
+    }
+    while (diff <= -180) {
+        diff += 360;
+    }
+    return diff;
+}
+
 // A title tangent to the ring at its wedge's own angle would read
 // upside-down for any wedge in the bottom half of the circle (rotating
 // text to exactly match the tangent line at, say, 6 o'clock flips it
@@ -541,12 +554,8 @@ static void wedge_anchor(int16_t deg, int16_t radius, int16_t *x, int16_t *y)
 // units (0.1 deg, 0..3599, clockwise).
 static int16_t wedge_title_angle_tenths(int16_t deg)
 {
-    int16_t cand1 = (int16_t)(deg - 270);
-    int16_t cand2 = (int16_t)(deg - 90);
-    while (cand1 > 180) cand1 -= 360;
-    while (cand1 <= -180) cand1 += 360;
-    while (cand2 > 180) cand2 -= 360;
-    while (cand2 <= -180) cand2 += 360;
+    int16_t cand1 = normalize_deg_diff((int16_t)(deg - 270));
+    int16_t cand2 = normalize_deg_diff((int16_t)(deg - 90));
 
     int16_t abs1 = (cand1 < 0) ? (int16_t)-cand1 : cand1;
     int16_t abs2 = (cand2 < 0) ? (int16_t)-cand2 : cand2;
@@ -693,8 +702,6 @@ static void create_wedge(lv_obj_t *scr, int idx)
     s_wedges[idx].side_line[0] = side0;
     s_wedges[idx].side_line[1] = side1;
     s_wedges[idx].accent = accent;
-    s_wedges[idx].btn_code = def->btn_code;
-    s_wedges[idx].center_deg = deg;
     s_wedges[idx].is_alert = false;
 
     int16_t value_r = (idx == W_CPU) ? WEDGE_VALUE_R_CPU : WEDGE_VALUE_R;
@@ -732,13 +739,7 @@ static int wedge_index_for_point(lv_coord_t px, lv_coord_t py)
     int best = -1;
     int16_t best_abs_diff = 0;
     for (int i = 0; i < WEDGE_COUNT; i++) {
-        int16_t diff = (int16_t)deg - s_wedges[i].center_deg;
-        while (diff > 180) {
-            diff -= 360;
-        }
-        while (diff <= -180) {
-            diff += 360;
-        }
+        int16_t diff = normalize_deg_diff((int16_t)deg - WEDGE_DEFS[i].center_deg);
         int16_t abs_diff = (diff < 0) ? (int16_t)-diff : diff;
         if (best < 0 || abs_diff < best_abs_diff) {
             best = i;
@@ -762,7 +763,7 @@ static void catcher_event_cb(lv_event_t *e)
     if (idx < 0) {
         return;
     }
-    serial_link_send_button(s_wedges[idx].btn_code);
+    serial_link_send_button(WEDGE_DEFS[idx].btn_code);
     pulse_wedge(s_wedges[idx].rim);
     pulse_ring();
     flash_wedge_tap(idx);

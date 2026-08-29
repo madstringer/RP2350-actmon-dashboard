@@ -145,7 +145,7 @@ static bool sd_card_init(void)
         return false;
     }
 
-    if (sd_cmd(16, 512, 0, 0, true) != 0) return false;
+    if (sd_cmd(16, SD_SECTOR_SIZE, 0, 0, true) != 0) return false;
 
     // 12MHz was conservative; the mp3 player's periodic multi-sector
     // refills need to complete quickly to avoid audible dropouts, so push
@@ -154,82 +154,10 @@ static bool sd_card_init(void)
     return true;
 }
 
-// Like sd_receive_data_block() but for a fixed 16-byte block -- the CSD
-// register (read below) is 16 bytes, not the 512-byte sector size that
-// function is hardcoded for; reusing it here would overrun a 16-byte
-// buffer by 496 bytes.
-static bool sd_receive_data_block_16(uint8_t buf[16])
-{
-    uint8_t token = 0xFF;
-    absolute_time_t deadline = make_timeout_time_ms(SD_CMD_TIMEOUT);
-    do {
-        token = sd_spi_xfer(0xFF);
-        if (token == TOKEN_DATA) break;
-    } while (!time_reached(deadline));
-    if (token != TOKEN_DATA) {
-        return false;
-    }
-    spi_read_blocking(SD_SPI_PORT, 0xFF, buf, 16);
-    sd_spi_xfer(0xFF); // CRC lo, discarded (CRC checking not enabled)
-    sd_spi_xfer(0xFF); // CRC hi, discarded
-    return true;
-}
-
-// SEND_CSD (CMD9) -- reads the 16-byte Card-Specific Data register.
-// FatFs itself never needed this (a mounted filesystem's own size comes
-// from its boot sector, not the raw card capacity), but USB Mass Storage
-// does: the host needs to know the true size of the block device before
-// it can safely read the partition table/filesystem sitting on it.
-static bool sd_read_csd(uint8_t csd[16])
-{
-    if (sd_cmd(9, 0, 0, 0, false) != 0) {
-        sd_cs_high();
-        return false;
-    }
-    bool ok = sd_receive_data_block_16(csd);
-    sd_cs_high();
-    sd_spi_xfer(0xFF);
-    return ok;
-}
-
-// Returns the card's total capacity in 512-byte sectors, for
-// tud_msc_capacity_cb() (see msc_disk.c). Falls back to a small, known-
-// safe size if the CSD can't be read or is a structure version this
-// doesn't parse: an undersized answer just hides part of the card from
-// the USB host, while an oversized one would let the host address
-// sectors that don't exist -- the fallback deliberately errs toward the
-// failure mode that's merely incomplete rather than the one that's wrong.
-#define SD_CSD_FALLBACK_SECTORS 65536 // 32MB -- comfortably covers this project's own installer content
-
-uint32_t sd_diskio_get_sector_count(void)
-{
-    uint8_t csd[16];
-    if (!s_card_initialized || !sd_read_csd(csd)) {
-        return SD_CSD_FALLBACK_SECTORS;
-    }
-
-    uint8_t csd_structure = (uint8_t)(csd[0] >> 6);
-    if (csd_structure == 1) {
-        // CSD version 2.0 (SDHC/SDXC): capacity = (C_SIZE + 1) * 512KB.
-        uint32_t c_size = ((uint32_t)(csd[7] & 0x3F) << 16) | ((uint32_t)csd[8] << 8) | csd[9];
-        return (c_size + 1) * 1024u; // *512KB, in 512B sectors, == *1024
-    }
-    if (csd_structure == 0) {
-        // CSD version 1.0 (older byte-addressed SDSC cards): capacity =
-        // (C_SIZE+1) * 2^(C_SIZE_MULT+2) * 2^READ_BL_LEN bytes.
-        uint32_t c_size = (((uint32_t)csd[6] & 0x03) << 10) | ((uint32_t)csd[7] << 2) | (csd[8] >> 6);
-        uint32_t c_size_mult = (uint32_t)((csd[9] & 0x03) << 1) | (csd[10] >> 7);
-        uint32_t read_bl_len = (uint32_t)(csd[5] & 0x0F);
-        uint64_t total_bytes = (uint64_t)(c_size + 1) << (c_size_mult + 2 + read_bl_len);
-        return (uint32_t)(total_bytes / 512);
-    }
-    return SD_CSD_FALLBACK_SECTORS;
-}
-
-// Waits for and consumes one data block (start token + 512 bytes + 2 CRC
-// bytes) into buf. Does not touch CS. Shared by the single- and
-// multi-block read paths.
-static bool sd_receive_data_block(uint8_t *buf)
+// Waits for and consumes one data block (start token + `len` bytes + 2 CRC
+// bytes) into buf. Does not touch CS. Shared by the CSD read (16 bytes)
+// and the sector read paths (SD_SECTOR_SIZE bytes each).
+static bool sd_receive_data_block(uint8_t *buf, size_t len)
 {
     // Waiting a full sleep_ms(1) between polls (~1ms of dead time on every
     // iteration this token isn't ready yet) was adding up: a 20KB refill is
@@ -249,10 +177,86 @@ static bool sd_receive_data_block(uint8_t *buf)
         return false;
     }
 
-    spi_read_blocking(SD_SPI_PORT, 0xFF, buf, 512);
+    spi_read_blocking(SD_SPI_PORT, 0xFF, buf, len);
     sd_spi_xfer(0xFF); // CRC lo, discarded (CRC checking not enabled)
     sd_spi_xfer(0xFF); // CRC hi, discarded
     return true;
+}
+
+// SEND_CSD (CMD9) -- reads the 16-byte Card-Specific Data register.
+// FatFs itself never needed this (a mounted filesystem's own size comes
+// from its boot sector, not the raw card capacity), but USB Mass Storage
+// does: the host needs to know the true size of the block device before
+// it can safely read the partition table/filesystem sitting on it.
+static bool sd_read_csd(uint8_t csd[16])
+{
+    if (sd_cmd(9, 0, 0, 0, false) != 0) {
+        sd_cs_high();
+        return false;
+    }
+    bool ok = sd_receive_data_block(csd, 16);
+    sd_cs_high();
+    sd_spi_xfer(0xFF);
+    return ok;
+}
+
+// Returns the card's total capacity in 512-byte sectors, for
+// tud_msc_capacity_cb() (see msc_disk.c). Falls back to a small, known-
+// safe size if the CSD can't be read or is a structure version this
+// doesn't parse: an undersized answer just hides part of the card from
+// the USB host, while an oversized one would let the host address
+// sectors that don't exist -- the fallback deliberately errs toward the
+// failure mode that's merely incomplete rather than the one that's wrong.
+#define SD_CSD_FALLBACK_SECTORS 65536 // 32MB -- comfortably covers this project's own installer content
+
+// A card's capacity can't change while it stays initialized, but re-reading
+// the CSD register is a full SPI command + polling wait -- and this gets
+// called on every USB READ CAPACITY the host issues (macOS re-queries this
+// on mount/remount/periodic revalidation), on the same superloop as
+// lv_timer_handler()/serial_link_poll() (see main.c). Cache it once
+// computed; sd_diskio_invalidate_sector_count_cache() below clears it
+// whenever the card is no longer known-good, so a later re-init (possibly
+// with a different card) reads fresh.
+static uint32_t s_cached_sector_count;
+static bool s_sector_count_cached = false;
+
+static void sd_diskio_invalidate_sector_count_cache(void)
+{
+    s_sector_count_cached = false;
+}
+
+uint32_t sd_diskio_get_sector_count(void)
+{
+    if (s_sector_count_cached) {
+        return s_cached_sector_count;
+    }
+
+    uint8_t csd[16];
+    if (!s_card_initialized || !sd_read_csd(csd)) {
+        return SD_CSD_FALLBACK_SECTORS; // not cached -- worth retrying once the card's actually ready
+    }
+
+    uint32_t sectors;
+    uint8_t csd_structure = (uint8_t)(csd[0] >> 6);
+    if (csd_structure == 1) {
+        // CSD version 2.0 (SDHC/SDXC): capacity = (C_SIZE + 1) * 512KB.
+        uint32_t c_size = ((uint32_t)(csd[7] & 0x3F) << 16) | ((uint32_t)csd[8] << 8) | csd[9];
+        sectors = (c_size + 1) * 1024u; // *512KB, in 512B sectors, == *1024
+    } else if (csd_structure == 0) {
+        // CSD version 1.0 (older byte-addressed SDSC cards): capacity =
+        // (C_SIZE+1) * 2^(C_SIZE_MULT+2) * 2^READ_BL_LEN bytes.
+        uint32_t c_size = (((uint32_t)csd[6] & 0x03) << 10) | ((uint32_t)csd[7] << 2) | (csd[8] >> 6);
+        uint32_t c_size_mult = (uint32_t)((csd[9] & 0x03) << 1) | (csd[10] >> 7);
+        uint32_t read_bl_len = (uint32_t)(csd[5] & 0x0F);
+        uint64_t total_bytes = (uint64_t)(c_size + 1) << (c_size_mult + 2 + read_bl_len);
+        sectors = (uint32_t)(total_bytes / SD_SECTOR_SIZE);
+    } else {
+        return SD_CSD_FALLBACK_SECTORS; // unparsed CSD version -- not cached, same reasoning as above
+    }
+
+    s_cached_sector_count = sectors;
+    s_sector_count_cached = true;
+    return sectors;
 }
 
 // Multi-block read (CMD18 ... CMD12): one command handshake for the whole
@@ -273,7 +277,7 @@ static bool sd_read_multi_block(uint32_t block_num, uint8_t *buf, UINT count)
 
     bool ok = true;
     for (UINT i = 0; i < count; i++) {
-        if (!sd_receive_data_block(buf + (size_t)i * 512)) {
+        if (!sd_receive_data_block(buf + (size_t)i * SD_SECTOR_SIZE, SD_SECTOR_SIZE)) {
             ok = false;
             break;
         }
@@ -346,6 +350,7 @@ DRESULT disk_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
         // reset re-establishes a clean SPI/card state instead of leaving
         // every subsequent read silently corrupted until a power cycle.
         s_card_initialized = false;
+        sd_diskio_invalidate_sector_count_cache();
         return RES_ERROR;
     }
     return RES_OK;
@@ -364,7 +369,7 @@ DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void *buff)
         case CTRL_SYNC:
             return RES_OK;
         case GET_SECTOR_SIZE:
-            *(WORD *)buff = 512;
+            *(WORD *)buff = SD_SECTOR_SIZE;
             return RES_OK;
         default:
             return RES_PARERR;

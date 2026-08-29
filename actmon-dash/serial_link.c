@@ -105,39 +105,46 @@ void serial_link_init(void)
 bool serial_link_poll(sys_stats_t *out)
 {
     bool got_update = false;
-    while (tud_cdc_available()) {
-        uint8_t c;
-        if (tud_cdc_read(&c, 1) != 1) {
-            break;
-        }
-        if (c == '\r') {
-            continue;
-        }
-        if (c == '\n') {
-            // An over-long line's remainder is discarded entirely, not
-            // parsed as if it were a fresh line -- otherwise the tail end
-            // of a corrupted/over-long line could start with "S|" and
-            // enough '|' characters to pass parse_line()'s checks,
-            // splicing together fragments of two unrelated messages.
-            if (s_line_overflowed) {
-                s_line_overflowed = false;
-            } else if (s_line_len > 0) {
-                s_line[s_line_len] = '\0';
-                if (parse_line(s_line, out)) {
-                    got_update = true;
-                }
+    // Batched into a chunk buffer rather than one tud_cdc_read() call per
+    // byte -- this runs every iteration of main.c's superloop whether or
+    // not data is even pending, so the per-call FIFO overhead of a
+    // byte-at-a-time read adds up on the single hottest path in the
+    // firmware. The line-framing logic below is still strictly
+    // character-by-character; only the read granularity changed.
+    uint8_t chunk[64];
+    uint32_t chunk_len;
+    while ((chunk_len = tud_cdc_read(chunk, sizeof(chunk))) > 0) {
+        for (uint32_t ci = 0; ci < chunk_len; ci++) {
+            uint8_t c = chunk[ci];
+            if (c == '\r') {
+                continue;
             }
-            s_line_len = 0;
-            continue;
-        }
-        if (s_line_len < LINE_MAX - 1) {
-            s_line[s_line_len++] = (char)c;
-        } else {
-            // Line too long -- discard everything already buffered AND
-            // everything up to the next newline, rather than letting the
-            // overflow point become a false line boundary.
-            s_line_len = 0;
-            s_line_overflowed = true;
+            if (c == '\n') {
+                // An over-long line's remainder is discarded entirely, not
+                // parsed as if it were a fresh line -- otherwise the tail
+                // end of a corrupted/over-long line could start with "S|"
+                // and enough '|' characters to pass parse_line()'s checks,
+                // splicing together fragments of two unrelated messages.
+                if (s_line_overflowed) {
+                    s_line_overflowed = false;
+                } else if (s_line_len > 0) {
+                    s_line[s_line_len] = '\0';
+                    if (parse_line(s_line, out)) {
+                        got_update = true;
+                    }
+                }
+                s_line_len = 0;
+                continue;
+            }
+            if (s_line_len < LINE_MAX - 1) {
+                s_line[s_line_len++] = (char)c;
+            } else {
+                // Line too long -- discard everything already buffered AND
+                // everything up to the next newline, rather than letting
+                // the overflow point become a false line boundary.
+                s_line_len = 0;
+                s_line_overflowed = true;
+            }
         }
     }
     return got_update;

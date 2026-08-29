@@ -8,7 +8,8 @@
 
 #include "msc_disk.h"
 
-#define SD_SECTOR_SIZE 512
+// SD_SECTOR_SIZE comes from sd_diskio.h -- shared with sd_diskio.c so both
+// files name the same constant instead of each carrying their own copy.
 
 void msc_disk_init(void)
 {
