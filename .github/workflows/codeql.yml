@@ -1,0 +1,120 @@
+name: "CodeQL"
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  schedule:
+    - cron: '30 1 * * 0'
+
+env:
+  PICO_SDK_VERSION: "2.3.0"
+  ARM_TOOLCHAIN_VERSION: "14.2.rel1"
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      packages: read
+      actions: read
+      contents: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The firmware needs a real cross-compile for CodeQL to see which
+          # code actually gets built -- notably which LVGL widgets lv_conf.h
+          # compiles out. Buildless analysis can't evaluate those and reports
+          # alerts in widgets this project never instantiates.
+          - language: c-cpp
+            build-mode: manual
+          # The Mac companion daemon; Python needs no build step.
+          - language: python
+            build-mode: none
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Pico SDK
+        if: matrix.language == 'c-cpp'
+        id: cache-pico-sdk
+        uses: actions/cache@v4
+        with:
+          path: ~/pico-sdk
+          key: pico-sdk-${{ env.PICO_SDK_VERSION }}
+
+      - name: Clone Pico SDK
+        if: matrix.language == 'c-cpp' && steps.cache-pico-sdk.outputs.cache-hit != 'true'
+        run: |
+          git clone --branch ${{ env.PICO_SDK_VERSION }} --depth 1 https://github.com/raspberrypi/pico-sdk.git ~/pico-sdk
+          cd ~/pico-sdk
+          git submodule update --init --depth 1
+
+      - name: Cache ARM toolchain
+        if: matrix.language == 'c-cpp'
+        id: cache-arm-toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/arm-toolchain
+          key: arm-gnu-toolchain-${{ env.ARM_TOOLCHAIN_VERSION }}-x86_64-linux
+
+      - name: Download ARM toolchain
+        if: matrix.language == 'c-cpp' && steps.cache-arm-toolchain.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/arm-toolchain
+          curl -L "https://developer.arm.com/-/media/Files/downloads/gnu/${{ env.ARM_TOOLCHAIN_VERSION }}/binrel/arm-gnu-toolchain-${{ env.ARM_TOOLCHAIN_VERSION }}-x86_64-arm-none-eabi.tar.xz" -o /tmp/toolchain.tar.xz
+          tar -xf /tmp/toolchain.tar.xz -C ~/arm-toolchain --strip-components=1
+
+      - name: Install build tools
+        if: matrix.language == 'c-cpp'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build libusb-1.0-0-dev pkg-config
+
+      # Built here (before CodeQL starts tracing) specifically so this
+      # doesn't happen instead as an untraced side effect of our own build
+      # below: when the Pico SDK can't find a system `picotool` on PATH, it
+      # fetches and compiles one from source as a build dependency (into
+      # build/_deps/picotool-src) -- a real host tool, but third-party code
+      # we don't maintain and don't ship, so CodeQL findings in it aren't
+      # ours to act on. Building it here first means the SDK finds this one.
+      - name: Cache picotool
+        if: matrix.language == 'c-cpp'
+        id: cache-picotool
+        uses: actions/cache@v4
+        with:
+          path: ~/picotool
+          key: picotool-${{ env.PICO_SDK_VERSION }}-x86_64-linux-v1
+
+      - name: Build picotool
+        if: matrix.language == 'c-cpp' && steps.cache-picotool.outputs.cache-hit != 'true'
+        run: |
+          git clone --branch ${{ env.PICO_SDK_VERSION }} --depth 1 https://github.com/raspberrypi/picotool.git /tmp/picotool-src
+          cmake -S /tmp/picotool-src -B /tmp/picotool-build -DPICO_SDK_PATH=$HOME/pico-sdk -DCMAKE_INSTALL_PREFIX=$HOME/picotool
+          cmake --build /tmp/picotool-build --target install -j"$(nproc)"
+
+      - name: Add picotool to PATH
+        if: matrix.language == 'c-cpp'
+        run: echo "$HOME/picotool/bin" >> "$GITHUB_PATH"
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+
+      - name: Build firmware
+        if: matrix.language == 'c-cpp'
+        run: |
+          export PICO_SDK_PATH=~/pico-sdk
+          export PICO_TOOLCHAIN_PATH=~/arm-toolchain/bin
+          cmake -G Ninja -B build -S actmon-dash
+          cmake --build build
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:${{ matrix.language }}"
