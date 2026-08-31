@@ -818,8 +818,8 @@ static inline void draw_buf_rotate4(lv_color_t * a, lv_color_t * b, lv_color_t *
  */
 static void draw_buf_rotate_90_sqr(bool is_270, lv_coord_t w, lv_color_t * color_p)
 {
-    for(lv_coord_t i = 0; i < w / 2; i++) {
-        for(lv_coord_t j = 0; j < (w + 1) / 2; j++) {
+    for(lv_coord_t i = 0; i < (lv_coord_t)(w / 2); i++) {
+        for(lv_coord_t j = 0; j < (lv_coord_t)((w + 1) / 2); j++) {
             lv_coord_t inv_i = (w - 1) - i;
             lv_coord_t inv_j = (w - 1) - j;
             if(is_270) {

@@ -147,7 +147,7 @@ void lv_canvas_copy_buf(lv_obj_t * obj, const void * to_copy, lv_coord_t x, lv_c
     uint8_t * to_copy8 = (uint8_t *)to_copy;
     lv_coord_t i;
     for(i = 0; i < h; i++) {
-        lv_memcpy((void *)&canvas->dsc.data[px], to_copy8, w * px_size);
+        lv_memcpy((void *)&canvas->dsc.data[px], to_copy8, (size_t)w * px_size);
         px += canvas->dsc.header.w * px_size;
         to_copy8 += w * px_size;
     }
@@ -312,7 +312,7 @@ void lv_canvas_blur_hor(lv_obj_t * obj, const lv_area_t * area, uint16_t r)
         lv_opa_t opa = LV_OPA_TRANSP;
         lv_memcpy(line_buf, &canvas->dsc.data[y * line_w], line_w);
 
-        for(x = a.x1 - r_back; x <= a.x1 + r_front; x++) {
+        for(x = a.x1 - r_back; x <= (lv_coord_t)(a.x1 + r_front); x++) {
             x_safe = x < 0 ? 0 : x;
             x_safe = x_safe > canvas->dsc.header.w - 1 ? canvas->dsc.header.w - 1 : x_safe;
 
@@ -438,7 +438,7 @@ void lv_canvas_blur_ver(lv_obj_t * obj, const lv_area_t * area, uint16_t r)
         lv_color_t c;
         lv_opa_t opa = LV_OPA_COVER;
 
-        for(y = a.y1 - r_back; y <= a.y1 + r_front; y++) {
+        for(y = a.y1 - r_back; y <= (lv_coord_t)(a.y1 + r_front); y++) {
             y_safe = y < 0 ? 0 : y;
             y_safe = y_safe > canvas->dsc.header.h - 1 ? canvas->dsc.header.h - 1 : y_safe;
 
@@ -526,11 +526,11 @@ void lv_canvas_fill_bg(lv_obj_t * canvas, lv_color_t color, lv_opa_t opa)
     if(dsc->header.cf == LV_IMG_CF_INDEXED_1BIT) {
         uint32_t row_byte_cnt = (dsc->header.w + 7) >> 3;
         /*+8 skip the palette*/
-        lv_memset((uint8_t *)dsc->data + 8, color.full ? 0xff : 0x00, row_byte_cnt * dsc->header.h);
+        lv_memset((uint8_t *)dsc->data + 8, color.full ? 0xff : 0x00, (size_t)row_byte_cnt * dsc->header.h);
     }
     else if(dsc->header.cf == LV_IMG_CF_ALPHA_1BIT) {
         uint32_t row_byte_cnt = (dsc->header.w + 7) >> 3;
-        lv_memset((uint8_t *)dsc->data, opa > LV_OPA_50 ? 0xff : 0x00, row_byte_cnt * dsc->header.h);
+        lv_memset((uint8_t *)dsc->data, opa > LV_OPA_50 ? 0xff : 0x00, (size_t)row_byte_cnt * dsc->header.h);
     }
     else {
         uint32_t x;

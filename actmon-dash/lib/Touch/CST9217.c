@@ -48,7 +48,7 @@ static void CST9217_I2C_Write_nByte(uint16_t reg, uint8_t *pData, uint32_t Len) 
     uint8_t data[2 + Len];
     data[0] = reg >> 8;
     data[1] = reg & 0xFF;
-    for(uint8_t i = 0; i < Len; i++) {
+    for(uint32_t i = 0; i < Len; i++) {
         data[2 + i] = pData[i];
     }
     i2c_write_blocking(I2C_PORT, CST9217_I2C_ADDR, data, Len, false);
@@ -127,7 +127,7 @@ bool CST9217_Read_Config(void) {
     CST9217_I2C_Read_nByte(CST9217_PROJECT_ID_REG, data, 4);
     uint16_t chipType = (data[3] << 8) | data[2];
     uint32_t projectID = (data[1] << 8) | data[0];
-    printf("Chip Type: 0x%04X, ProjectID: 0x%04lX\n", chipType, projectID);
+    printf("Chip Type: 0x%04X, ProjectID: 0x%04lX\n", chipType, (unsigned long)projectID);
     return (chipType == CST9217_CHIP_ID);
 }
 
