@@ -20,6 +20,12 @@ All of this is driven by a small companion program running on the Mac —
 the board has no idea what CPU load or network throughput actually are;
 it just renders whatever numbers arrive over its USB serial link.
 
+## Demo
+
+![Activity monitor dashboard](media/sysmon.jpg)
+
+🎥 [Watch the demo video](https://github.com/madstringer/RP2350-actmon-dashboard/releases/download/demo-video-v1/SysMon.Video.MOV)
+
 ## How it's put together
 
 ```
