@@ -808,6 +808,23 @@ void ui_dashboard_update(const sys_stats_t *stats)
     s_have_update = true;
 }
 
+// Resets every wedge's displayed value back to the same "--" placeholder
+// shown before the first stats line ever arrives (see add_wedge_label()).
+// Without this, a stale link only changed the ring -- the numbers stayed
+// frozen at their last reading indefinitely, which reads as live data
+// even when it's long since stopped being true (e.g. the board staying
+// powered through a Mac shutdown/reboot cycle while the Mac companion
+// daemon isn't running to send anything).
+static void reset_wedge_values(void)
+{
+    for (int i = 0; i < WEDGE_COUNT; i++) {
+        lv_label_set_text(s_wedges[i].row[0], "--");
+        if (s_wedges[i].row[1]) {
+            lv_label_set_text(s_wedges[i].row[1], "--");
+        }
+    }
+}
+
 void ui_dashboard_task(void)
 {
     uint32_t now = to_ms_since_boot(get_absolute_time());
@@ -816,6 +833,10 @@ void ui_dashboard_task(void)
         s_ring_is_stale = stale;
         update_ring_color();
         pulse_ring();
+        if (stale) {
+            reset_wedge_values();
+            apply_alerts(0); // also clear any latched alert outlines -- their values are no longer known-good either
+        }
     }
 }
 
