@@ -70,6 +70,33 @@ function :	Initialize the lcd register
 parameter:
         qspi    ：  qspi structure
 ******************************************************************************/
+// Bounded replacement for the bare busy-wait on dma_channel_is_busy()
+// this driver originally used at each of the three sites below.
+//
+// Those waits assume the QSPI PIO state machine is always draining the TX
+// FIFO. If it is not -- which is what a display that failed to come up
+// properly looks like -- the DMA never reports idle and the wait never
+// returns. That matters most inside AMOLED_1IN75_Clear(), which runs at
+// boot immediately after tusb_init(): the USB pull-up is already
+// asserted, so the host sees a device attached, but tud_task() is never
+// reached and enumeration never completes. Observed as a hub port stuck
+// at "connect" without "enable", a black unresponsive screen, and a board
+// that only a replug recovers.
+//
+// Aborting a stalled transfer loses that frame, which is a far better
+// outcome than never reaching the main loop: USB still comes up, so the
+// board can be talked to (and restarted) instead of needing a replug.
+static void AMOLED_1IN75_DMA_Wait(void)
+{
+    absolute_time_t deadline = make_timeout_time_ms(100); // a full-frame transfer is single-digit ms
+    while (dma_channel_is_busy(dma_tx)) {
+        if (time_reached(deadline)) {
+            dma_channel_abort(dma_tx);
+            break;
+        }
+    }
+}
+
 static void AMOLED_1IN75_InitReg(){
     // reg=0x11, data_bytes=0
     QSPI_Select(qspi);
@@ -211,7 +238,7 @@ void AMOLED_1IN75_Clear(uint16_t Color) {
                             true);                    // Start transferring immediately
         
         // Waiting for DMA transfer to complete
-        while(dma_channel_is_busy(dma_tx));
+        AMOLED_1IN75_DMA_Wait();
     }
 
     QSPI_Deselect(qspi);
@@ -242,7 +269,7 @@ void AMOLED_1IN75_Display(uint16_t *Image)
                         true);                    // Start transferring immediately
     
     // Waiting for DMA transfer to complete
-    while(dma_channel_is_busy(dma_tx));
+    AMOLED_1IN75_DMA_Wait();
     QSPI_Deselect(qspi);             
 }
 
@@ -280,7 +307,7 @@ void AMOLED_1IN75_DisplayWindows(uint32_t Xstart, uint32_t Ystart, uint32_t Xend
                             true);                    // Start transferring immediately
 
         // Waiting for DMA transfer to complete
-        while(dma_channel_is_busy(dma_tx));
+        AMOLED_1IN75_DMA_Wait();
     }
 
     QSPI_Deselect(qspi);
