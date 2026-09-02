@@ -124,7 +124,10 @@ static void lvgl_display_init(void)
 // through the PMIC avoids both -- it's a separate chip, it never touches
 // USB signaling, and it removes power from the MCU the same way
 // physically replugging the cable does.
-#define USB_WEDGED_RESTART_MS 60000
+// Short enough that the restart lands while the Mac is still down even on
+// a quick reboot -- at a longer delay the host can be back before the
+// timer expires, so the restart never fires and the board stays wedged.
+#define USB_WEDGED_RESTART_MS 20000
 
 static void usb_watchdog_task(void)
 {
