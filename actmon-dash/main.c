@@ -2,7 +2,6 @@
 #include "pico/time.h"
 #include "hardware/dma.h"
 #include "hardware/irq.h"
-#include "hardware/watchdog.h"
 #include "tusb.h"
 
 #include "DEV_Config.h"
@@ -112,25 +111,30 @@ static void lvgl_display_init(void)
 // -- something about the port's power/signaling during that transition
 // leaves the RP2350's USB peripheral in a state the host never finishes
 // enumerating, and normally only a physical unplug/replug clears it.
-// This self-heals it in two stages instead: first a soft USB
-// disconnect/reconnect (invisible to the display -- just toggles the
-// host-facing pull-up so the host notices a fresh attach and
-// re-enumerates), and if the host still hasn't configured the device
-// after a further grace period, a full reboot as a last resort, which
-// -- unlike the soft reset -- is guaranteed to reset the USB peripheral
-// hardware itself to a clean slate, exactly as a physical replug would.
-#define USB_SOFT_RESET_MS   30000
-#define USB_HARD_REBOOT_MS  90000
+//
+// This nudges it back with a soft USB disconnect/reconnect -- invisible
+// to the display, just toggles the host-facing pull-up so the host
+// notices a fresh attach and re-enumerates -- repeated on a timer for as
+// long as the device stays unmounted. Deliberately NOT escalating to a
+// full chip reboot (e.g. watchdog_reboot()): tried that first, and on
+// this hardware it produced a full main-loop hang (unresponsive to
+// touch, no display updates) that was worse than the original bug and
+// needed a physical replug to clear -- exactly the outcome this was
+// meant to avoid. A repeated soft reset never touches the CPU, display,
+// or touch subsystems, so it can't hang those even if it doesn't
+// resolve the USB wedge either.
+#define USB_SOFT_RESET_RETRY_MS 30000
 
 static void usb_health_task(void)
 {
     static bool unmounted_since_valid = false;
     static uint32_t unmounted_since_ms = 0;
-    static bool soft_reset_tried = false;
+    static uint32_t last_soft_reset_ms = 0;
+    static bool last_soft_reset_valid = false;
 
     if (tud_mounted()) {
         unmounted_since_valid = false;
-        soft_reset_tried = false;
+        last_soft_reset_valid = false;
         return;
     }
 
@@ -141,18 +145,15 @@ static void usb_health_task(void)
         return;
     }
 
-    uint32_t down_for_ms = now - unmounted_since_ms;
-
-    if (!soft_reset_tried && down_for_ms >= USB_SOFT_RESET_MS) {
-        soft_reset_tried = true;
+    bool due = !last_soft_reset_valid
+        ? (now - unmounted_since_ms >= USB_SOFT_RESET_RETRY_MS)
+        : (now - last_soft_reset_ms >= USB_SOFT_RESET_RETRY_MS);
+    if (due) {
+        last_soft_reset_ms = now;
+        last_soft_reset_valid = true;
         tud_disconnect();
         sleep_ms(250); // give the host time to register the drop before re-asserting
         tud_connect();
-        return;
-    }
-
-    if (down_for_ms >= USB_HARD_REBOOT_MS) {
-        watchdog_reboot(0, 0, 0);
     }
 }
 
