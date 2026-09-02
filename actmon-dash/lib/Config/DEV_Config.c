@@ -62,29 +62,89 @@ void DEV_SPI_Write_nByte(uint8_t pData[], uint32_t Len)
 /**
  * I2C
 **/
+
+// Every call below uses the *_timeout_us variants rather than the
+// unbounded i2c_*_blocking ones this file originally shipped with.
+//
+// This bus is shared by the touch controller, RTC, IMU and -- critically
+// -- the AXP2101 PMIC, which is what powers the RP2350 itself. Writing
+// the PMIC's restart register cuts the MCU's own supply, possibly part
+// way through that very I2C transaction, and the PMIC keeps running on
+// VBUS afterwards. A slave interrupted mid-transfer can sit holding SDA
+// low, and an unbounded i2c_write_blocking() against a held-low bus
+// never returns: the firmware hangs before the display or touch are ever
+// brought up. That is exactly the "frozen, unresponsive" board seen
+// after an automatic PMIC restart.
+//
+// A timeout cannot repair the bus (see DEV_I2C_Bus_Recover() for that),
+// but it does guarantee no single I2C device can wedge the whole
+// firmware -- the worst case becomes one failed read, not a dead board.
+#define DEV_I2C_TIMEOUT_US 10000 // ~30x the time a 2-byte transfer needs at 400kHz
+
 void DEV_I2C_Write_Byte(uint8_t addr, uint8_t reg, uint8_t Value)
 {
     uint8_t data[2] = {reg, Value};
-    i2c_write_blocking(I2C_PORT, addr, data, 2, false);
+    i2c_write_timeout_us(I2C_PORT, addr, data, 2, false, DEV_I2C_TIMEOUT_US);
 }
 
 void DEV_I2C_Write_nByte(uint8_t addr, uint8_t *pData, uint32_t Len)
 {
-    i2c_write_blocking(I2C_PORT, addr, pData, Len, false);
+    i2c_write_timeout_us(I2C_PORT, addr, pData, Len, false, DEV_I2C_TIMEOUT_US);
 }
 
 uint8_t DEV_I2C_Read_Byte(uint8_t addr, uint8_t reg)
 {
-    uint8_t buf;
-    i2c_write_blocking(I2C_PORT,addr,&reg,1,true);
-    i2c_read_blocking(I2C_PORT,addr,&buf,1,false);
+    uint8_t buf = 0; // stays 0 if either half times out, rather than returning a stale/uninitialised byte
+    if (i2c_write_timeout_us(I2C_PORT, addr, &reg, 1, true, DEV_I2C_TIMEOUT_US) < 0) {
+        return 0;
+    }
+    i2c_read_timeout_us(I2C_PORT, addr, &buf, 1, false, DEV_I2C_TIMEOUT_US);
     return buf;
 }
 
 void DEV_I2C_Read_nByte(uint8_t addr,uint8_t reg, uint8_t *pData, uint32_t Len)
 {
-    i2c_write_blocking(I2C_PORT,addr,&reg,1,true);
-    i2c_read_blocking(I2C_PORT,addr,pData,Len,false);
+    if (i2c_write_timeout_us(I2C_PORT, addr, &reg, 1, true, DEV_I2C_TIMEOUT_US) < 0) {
+        return;
+    }
+    i2c_read_timeout_us(I2C_PORT, addr, pData, Len, false, DEV_I2C_TIMEOUT_US);
+}
+
+// Clears a slave that is stuck holding SDA low from a transfer that was
+// interrupted mid-byte -- which on this board happens when the PMIC cuts
+// the MCU's power (see the comment above) while an I2C transfer is in
+// flight. The slave is still waiting to finish clocking out its byte, so
+// the bus looks permanently busy to the freshly-booted MCU.
+//
+// The standard remedy, applied here before i2c_init() takes the pins:
+// drive SCL manually for up to 9 cycles (one full byte plus ACK) until
+// the slave releases SDA, then form a STOP condition (SDA low->high
+// while SCL is high) so it returns to idle.
+void DEV_I2C_Bus_Recover(void)
+{
+    gpio_init(DEV_SCL_PIN);
+    gpio_init(DEV_SDA_PIN);
+    gpio_set_dir(DEV_SCL_PIN, GPIO_OUT);
+    gpio_set_dir(DEV_SDA_PIN, GPIO_IN); // released; the pull-up decides the level
+    gpio_pull_up(DEV_SDA_PIN);
+    gpio_put(DEV_SCL_PIN, 1);
+    sleep_us(10);
+
+    for (int i = 0; i < 9 && !gpio_get(DEV_SDA_PIN); i++) {
+        gpio_put(DEV_SCL_PIN, 0);
+        sleep_us(5);
+        gpio_put(DEV_SCL_PIN, 1);
+        sleep_us(5);
+    }
+
+    // STOP: with SCL high, take SDA low then release it high.
+    gpio_set_dir(DEV_SDA_PIN, GPIO_OUT);
+    gpio_put(DEV_SDA_PIN, 0);
+    sleep_us(5);
+    gpio_put(DEV_SCL_PIN, 1);
+    sleep_us(5);
+    gpio_set_dir(DEV_SDA_PIN, GPIO_IN);
+    sleep_us(10);
 }
 
 /**
@@ -169,6 +229,7 @@ UBYTE DEV_Module_Init(void)
     irq_set_enabled(DMA_IRQ_0, false);
 
     // I2C Config
+    DEV_I2C_Bus_Recover();
     i2c_init(I2C_PORT, 400 * 1000);
     gpio_set_function(DEV_SDA_PIN, GPIO_FUNC_I2C);
     gpio_set_function(DEV_SCL_PIN, GPIO_FUNC_I2C);

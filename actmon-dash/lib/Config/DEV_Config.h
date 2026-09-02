@@ -84,6 +84,9 @@ void DEV_I2C_Write_Byte(uint8_t addr, uint8_t reg, uint8_t Value);
 void DEV_I2C_Write_nByte(uint8_t addr, uint8_t *pData, uint32_t Len);
 uint8_t DEV_I2C_Read_Byte(uint8_t addr, uint8_t reg);
 void DEV_I2C_Read_nByte(uint8_t addr,uint8_t reg, uint8_t *pData, uint32_t Len);
+// Frees a slave stuck holding SDA low after an interrupted transfer.
+// Called by DEV_Module_Init() before i2c_init(); see DEV_Config.c.
+void DEV_I2C_Bus_Recover(void);
 
 void DEV_IRQ_SET(uint gpio, uint32_t events, gpio_irq_callback_t callback);
 
