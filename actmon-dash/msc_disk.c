@@ -28,10 +28,37 @@ void tud_msc_inquiry_cb(uint8_t lun, uint8_t vendor_id[8], uint8_t product_id[16
     memcpy(product_rev, "1.0 ", 4);
 }
 
+// Reports the card's *already known* state and nothing more. This runs
+// inside tud_task(), so it must never block: it previously called
+// disk_initialize(), which re-runs sd_card_init() when the card isn't up,
+// and that can spin for ~5s in its ACMD41 retry loop.
+//
+// The cost of that was not a slow mount, it was a dead board. With no
+// host attached nothing calls this and the firmware runs fine, but the
+// moment a Mac boots and starts issuing TEST UNIT READY the superloop
+// spends most of its time inside this callback -- so lv_timer_handler()
+// and touch stop running, and tud_task() itself is starved badly enough
+// that enumeration never completes. The symptom is a hub port stuck at
+// "connect" without "enable" and a frozen, unresponsive display.
+//
+// Bringing the card up (and retrying if it failed) is msc_disk_task()'s
+// job, on the main loop where a long stall costs a dropped frame instead
+// of the USB link.
 bool tud_msc_test_unit_ready_cb(uint8_t lun)
 {
     (void)lun;
-    return disk_initialize(0) == 0; // FatFs's DSTATUS convention: 0 means ready, no error bits set
+    return disk_status(0) == 0; // cached flag only; FatFs convention: 0 means ready
+}
+
+// Retries card bring-up from the main loop. Rate limiting lives in
+// disk_initialize() (SD_REINIT_COOLDOWN_MS), which is deliberately long
+// enough that a card that never initializes leaves the loop mostly free
+// rather than stalling it every cycle.
+void msc_disk_task(void)
+{
+    if (disk_status(0) != 0) {
+        disk_initialize(0);
+    }
 }
 
 void tud_msc_capacity_cb(uint8_t lun, uint32_t *block_count, uint16_t *block_size)

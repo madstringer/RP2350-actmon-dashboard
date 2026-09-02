@@ -214,6 +214,7 @@ int main(void)
             pmic_hard_restart();
         }
         usb_watchdog_task();
+        msc_disk_task();
         ui_dashboard_task();
     }
 

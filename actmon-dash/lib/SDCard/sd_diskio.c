@@ -313,7 +313,7 @@ DSTATUS disk_status(BYTE pdrv)
 // macOS re-polls TEST UNIT READY frequently. Without this cooldown, a
 // missing/slow-to-init card would re-pay that multi-second cost on every
 // single poll, freezing the display and starving the serial link.
-#define SD_REINIT_COOLDOWN_MS 1000
+#define SD_REINIT_COOLDOWN_MS 30000
 static absolute_time_t s_last_init_attempt;
 static bool s_init_attempted = false;
 
