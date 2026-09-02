@@ -102,61 +102,6 @@ static void lvgl_display_init(void)
     add_repeating_timer_ms(5, lvgl_tick_timer_cb, NULL, &s_lvgl_tick_timer);
 }
 
-// If the host never configures this device, nothing upstream (the Mac
-// companion daemon, tud_cdc_connected(), any of it) can ever come to life
-// -- macOS won't even offer a serial port to open. Observed in practice:
-// this board staying bus-powered and its firmware never actually
-// restarting (the display keeps running) across the Mac's own
-// shutdown/restart, yet the USB link comes back wedged and unconfigured
-// -- something about the port's power/signaling during that transition
-// leaves the RP2350's USB peripheral in a state the host never finishes
-// enumerating, and normally only a physical unplug/replug clears it.
-//
-// This nudges it back with a soft USB disconnect/reconnect -- invisible
-// to the display, just toggles the host-facing pull-up so the host
-// notices a fresh attach and re-enumerates -- repeated on a timer for as
-// long as the device stays unmounted. Deliberately NOT escalating to a
-// full chip reboot (e.g. watchdog_reboot()): tried that first, and on
-// this hardware it produced a full main-loop hang (unresponsive to
-// touch, no display updates) that was worse than the original bug and
-// needed a physical replug to clear -- exactly the outcome this was
-// meant to avoid. A repeated soft reset never touches the CPU, display,
-// or touch subsystems, so it can't hang those even if it doesn't
-// resolve the USB wedge either.
-#define USB_SOFT_RESET_RETRY_MS 30000
-
-static void usb_health_task(void)
-{
-    static bool unmounted_since_valid = false;
-    static uint32_t unmounted_since_ms = 0;
-    static uint32_t last_soft_reset_ms = 0;
-    static bool last_soft_reset_valid = false;
-
-    if (tud_mounted()) {
-        unmounted_since_valid = false;
-        last_soft_reset_valid = false;
-        return;
-    }
-
-    uint32_t now = to_ms_since_boot(get_absolute_time());
-    if (!unmounted_since_valid) {
-        unmounted_since_ms = now;
-        unmounted_since_valid = true;
-        return;
-    }
-
-    bool due = !last_soft_reset_valid
-        ? (now - unmounted_since_ms >= USB_SOFT_RESET_RETRY_MS)
-        : (now - last_soft_reset_ms >= USB_SOFT_RESET_RETRY_MS);
-    if (due) {
-        last_soft_reset_ms = now;
-        last_soft_reset_valid = true;
-        tud_disconnect();
-        sleep_ms(250); // give the host time to register the drop before re-asserting
-        tud_connect();
-    }
-}
-
 int main(void)
 {
     // Must run before msc_disk_init(): DEV_Module_Init() raises clk_peri
@@ -197,7 +142,6 @@ int main(void)
     sys_stats_t stats;
     while (1) {
         tud_task();
-        usb_health_task();
         lv_timer_handler();
         if (serial_link_poll(&stats)) {
             ui_dashboard_update(&stats);
