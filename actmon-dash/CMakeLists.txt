@@ -70,6 +70,7 @@ target_link_libraries(actmon_dash PRIVATE
     hardware_i2c
     hardware_gpio
     hardware_adc
+    hardware_watchdog
 )
 
 # pico_usb_reset defaults these to 0 for a project (like this one) that
