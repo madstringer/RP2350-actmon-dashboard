@@ -49,6 +49,13 @@ typedef enum {
 // Call once at startup, after stdio_init_all().
 void serial_link_init(void);
 
+// True exactly once after the Mac sends the "R|RESTART" command line --
+// a manual, on-demand trigger for the PMIC hardware restart (see
+// pmic_hard_restart()), so the restart path can be exercised and
+// observed deliberately rather than only firing from automatic recovery
+// logic. Cleared by reading it.
+bool serial_link_take_restart_request(void);
+
 // Non-blocking: drains whatever bytes are currently available from the
 // Mac over USB CDC, assembling them into lines. Call every main-loop
 // iteration. Returns true (and fills *out) exactly on the iteration a

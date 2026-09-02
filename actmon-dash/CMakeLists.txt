@@ -17,6 +17,7 @@ target_sources(actmon_dash PRIVATE
     serial_link.c
     touch_input.c
     msc_disk.c
+    pmic.c
     usb/usb_descriptors.c
     lib/SDCard/sd_diskio.c
 )

@@ -20,6 +20,7 @@
 static char s_line[LINE_MAX];
 static size_t s_line_len = 0;
 static bool s_line_overflowed = false; // true while discarding the remainder of an over-long line
+static bool s_restart_requested = false;
 
 static const char *s_btn_code[] = {
     [SL_BTN_CPU]         = "CPU",
@@ -67,6 +68,13 @@ static void copy_field(char *dst, size_t dst_size, const char *src)
 // last-known-good values until the next valid one arrives.
 static bool parse_line(char *line, sys_stats_t *out)
 {
+    // "R|RESTART" -- manual trigger for the PMIC hardware restart, see
+    // serial_link_take_restart_request(). Checked before the stats-line
+    // grammar below since it's a different message type entirely.
+    if (strcmp(line, "R|RESTART") == 0) {
+        s_restart_requested = true;
+        return false; // not a stats update -- nothing to write to *out
+    }
     if (line[0] != 'S' || line[1] != '|') {
         return false;
     }
@@ -100,6 +108,14 @@ void serial_link_init(void)
 {
     s_line_len = 0;
     s_line_overflowed = false;
+    s_restart_requested = false;
+}
+
+bool serial_link_take_restart_request(void)
+{
+    bool requested = s_restart_requested;
+    s_restart_requested = false;
+    return requested;
 }
 
 bool serial_link_poll(sys_stats_t *out)

@@ -13,6 +13,7 @@
 #include "serial_link.h"
 #include "ui_dashboard.h"
 #include "msc_disk.h"
+#include "pmic.h"
 
 #define DISP_HOR_RES AMOLED_1IN75_WIDTH
 #define DISP_VER_RES AMOLED_1IN75_HEIGHT
@@ -102,6 +103,57 @@ static void lvgl_display_init(void)
     add_repeating_timer_ms(5, lvgl_tick_timer_cb, NULL, &s_lvgl_tick_timer);
 }
 
+// Recovers a wedged USB link by hardware power-cycling this board via the
+// PMIC (see pmic_hard_restart()).
+//
+// Only fires on a TRANSITION -- the host must have configured this device
+// at some point since power-on, and then stopped. That condition is what
+// bounds this to a single restart per "was working, then broke" event,
+// which matters because this board can stay powered by a self-powered USB
+// hub while the Mac it talks to is off:
+//
+//   Mac shuts down -> was mounted, now isn't -> ONE restart -> board
+//   cold-boots and waits. Still off -> this fresh session never mounted,
+//   so nothing triggers -> board sits quietly instead of power-cycling
+//   every minute all night. Mac boots -> board is in a clean
+//   just-booted state and enumerates normally.
+//
+// Two earlier attempts at this recovered nothing and made things worse:
+// an MCU self-reset (watchdog_reboot()) hung the board outright, and
+// repeatedly toggling the USB connection hung the *Mac* at boot. Going
+// through the PMIC avoids both -- it's a separate chip, it never touches
+// USB signaling, and it removes power from the MCU the same way
+// physically replugging the cable does.
+#define USB_WEDGED_RESTART_MS 60000
+
+static void usb_watchdog_task(void)
+{
+    static bool ever_mounted = false;
+    static bool unmounted_since_valid = false;
+    static uint32_t unmounted_since_ms = 0;
+
+    if (tud_mounted()) {
+        ever_mounted = true;
+        unmounted_since_valid = false;
+        return;
+    }
+
+    if (!ever_mounted) {
+        return; // never worked this session -- nothing to recover, don't loop
+    }
+
+    uint32_t now = to_ms_since_boot(get_absolute_time());
+    if (!unmounted_since_valid) {
+        unmounted_since_ms = now;
+        unmounted_since_valid = true;
+        return;
+    }
+
+    if (now - unmounted_since_ms >= USB_WEDGED_RESTART_MS) {
+        pmic_hard_restart(); // does not return
+    }
+}
+
 int main(void)
 {
     // Must run before msc_disk_init(): DEV_Module_Init() raises clk_peri
@@ -136,6 +188,11 @@ int main(void)
     touch_input_init();
     serial_link_init();
 
+    // Must come after DEV_Module_Init(), which brings up the I2C bus this
+    // talks over. Only probes for the chip -- see pmic_hard_restart() for
+    // the one operation this project actually uses it for.
+    pmic_init();
+
     lvgl_display_init();
     ui_dashboard_init();
 
@@ -146,6 +203,14 @@ int main(void)
         if (serial_link_poll(&stats)) {
             ui_dashboard_update(&stats);
         }
+        // "R|RESTART" from the Mac -- an on-demand trigger for the same
+        // hardware restart usb_watchdog_task() performs automatically,
+        // kept because being able to exercise this path deliberately is
+        // what made it possible to verify it at all.
+        if (serial_link_take_restart_request()) {
+            pmic_hard_restart();
+        }
+        usb_watchdog_task();
         ui_dashboard_task();
     }
 
