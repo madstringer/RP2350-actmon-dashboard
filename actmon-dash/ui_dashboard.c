@@ -46,7 +46,15 @@
 // straight up) rather than a fixed per-wedge pitch -- the seven
 // resulting gaps between wedges come out to 51 or 52 deg apiece
 // (4x51 + 3x52 = 360), and the difference isn't visible.
-#define WEDGE_VISIBLE_DEG 45 // filled arc per wedge; ~6-7 deg of empty gap on each side
+// Filled arc per wedge, against that 51-52 deg pitch, so the leftover is
+// the gap between neighbours: 50 leaves only 1-2 deg of background
+// showing and the wedges read as one continuous pie separated by their
+// own accent-coloured side lines, rather than as seven islands.
+//
+// Keep this EVEN. create_wedge() spans +-(WEDGE_VISIBLE_DEG / 2), and
+// that integer division silently truncates an odd value -- 45 drew 44
+// deg, which is where the original 7-8 deg gaps came from.
+#define WEDGE_VISIBLE_DEG 50
 
 // Outer edge sits well inside the round display's true ~225px safe
 // radius (established by the sibling cyberdeck project's button grid on
